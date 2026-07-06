@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Environment
+.env
+
+# IDE
+.vscode/
+.idea/
+
+# Node
+node_modules/
+.next/
+dist/
+build/
+
+# Logs
+*.log
+
+# Database
+*.sqlite3
+
+# Testing
+.coverage
+.pytest_cache/
+coverage/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Temporary
+*.tmp
