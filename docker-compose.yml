@@ -1,0 +1,14 @@
+version: '3.8'
+
+services:
+  neo4j:
+    image: neo4j:latest
+    container_name: industrial_brain_neo4j
+    ports:
+      - "7474:7474"  # Web-based Neo4j Browser
+      - "7687:7687"  # Bolt protocol (Python driver connects here)
+    environment:
+      - NEO4J_AUTH=neo4j/password
+    volumes:
+      - ./storage/neo4j_data:/data
+

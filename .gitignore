@@ -1,0 +1,31 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Environment
+.env
+
+# Uploads
+uploads/
+
+# Vector database
+qdrant_storage/
+storage/
+
+# Neo4j
+neo4j/
+data/
+databases/
+transactions/
+logs/
+plugins/
+import/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
