@@ -2,9 +2,10 @@ import os
 import sys
 import json
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from typing import Optional, List, Dict, Any
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -23,8 +24,12 @@ from rrf import ReciprocalRankFusion
 from reranker import Reranker
 from graph_store import GraphStore, GeminiEntityExtractor
 
+import database
+from agent import AgenticOrchestrator
+import tools
+
 # ----------------------------------------------------------------
-# Config
+# Config & Database Initialization
 # ----------------------------------------------------------------
 STORAGE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../storage"))
 CHUNKS_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "../chunks.json"))
@@ -36,6 +41,9 @@ NEO4J_URI      = os.getenv("NEO4J_URI", "bolt://localhost:7687")
 NEO4J_USER     = os.getenv("NEO4J_USER", "neo4j")
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "password")
 
+# Initialize SQLite tables & seed data
+database.init_db()
+
 # ----------------------------------------------------------------
 # Gemini Setup
 # ----------------------------------------------------------------
@@ -43,6 +51,8 @@ if GEMINI_API_KEY:
     gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 else:
     gemini_client = None
+
+agent_orchestrator = AgenticOrchestrator(gemini_client)
 
 # ----------------------------------------------------------------
 # RAG Components (loaded once at startup)
@@ -64,10 +74,12 @@ print("[STARTUP] All models loaded.")
 # ----------------------------------------------------------------
 from knowledge_base.router import router as knowledge_router
 
-app = FastAPI(title="Industrial Brain Platform API", version="1.0.0")
+app = FastAPI(title="Industrial Brain Platform API", version="2.0.0")
 
 app.state.embedder = embedder
 app.state.vector_db = vector_db
+app.state.bm25 = bm25
+app.state.reranker = reranker
 app.state.graph_store = graph_store
 
 app.include_router(knowledge_router)
@@ -79,158 +91,108 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
 class QueryRequest(BaseModel):
     query: str
     top_k: int = 5
 
+class AgentRequest(BaseModel):
+    query: str
+    max_turns: int = 5
+
+class TicketCreateRequest(BaseModel):
+    asset_id: str
+    title: str
+    description: Optional[str] = ""
+    priority: Optional[str] = "medium"
+    status: Optional[str] = "open"
+    assigned_to: Optional[str] = "Unassigned"
+
+class TicketUpdateRequest(BaseModel):
+    status: Optional[str] = None
+    priority: Optional[str] = None
+    assigned_to: Optional[str] = None
 
 # ----------------------------------------------------------------
-# Helpers
-# ----------------------------------------------------------------
-def extract_equipment_from_query(query: str) -> list[str]:
-    """Simple keyword-based equipment extraction from query."""
-    equipment_keywords = {
-        "compressor": "Compressor",
-        "pump": "Pump",
-        "turbine": "Turbine",
-        "valve": "Valve",
-        "sensor": "Sensor",
-    }
-    found = []
-    q_lower = query.lower()
-    for kw, label in equipment_keywords.items():
-        if kw in q_lower:
-            found.append(label)
-    return found
-
-
-def build_gemini_prompt(query: str, chunks: list, graph_context: dict) -> str:
-    """Build a structured prompt for Gemini with RAG + Graph context."""
-    chunks_text = ""
-    for i, c in enumerate(chunks, 1):
-        payload = c["payload"]
-        chunks_text += (
-            f"\n[Source {i}: {payload.get('source', 'N/A')}, "
-            f"Page {payload.get('page', 'N/A')}]\n"
-            f"{payload.get('chunk', '')[:600]}\n"
-        )
-
-    graph_text = ""
-    if graph_context.get("sensors"):
-        graph_text += f"\n- Sensors: {', '.join(s['name'] for s in graph_context['sensors'])}"
-    if graph_context.get("failures"):
-        graph_text += f"\n- Known Failure Modes: {', '.join(f['name'] for f in graph_context['failures'])}"
-    if graph_context.get("procedures"):
-        graph_text += f"\n- Related Procedures: {', '.join(p['name'] for p in graph_context['procedures'])}"
-
-    prompt = f"""You are an expert Industrial Knowledge AI assistant for heavy industry operations.
-You have access to retrieved document chunks and a Knowledge Graph.
-
-USER QUERY:
-{query}
-
-RETRIEVED DOCUMENT CONTEXT:
-{chunks_text}
-
-KNOWLEDGE GRAPH CONTEXT (Neo4j):
-{graph_text if graph_text else "No graph entities found for this query."}
-
-INSTRUCTIONS:
-- Answer the user query precisely using the document context and graph context above.
-- Cite source documents by their source name and page number.
-- If graph context is available, use it to enrich your response.
-- If you are unsure, say so clearly. Do not hallucinate.
-- Keep the response concise, structured, and actionable for an industrial professional.
-
-ANSWER:"""
-    return prompt
-
-
-# ----------------------------------------------------------------
-# Endpoints
+# Base Endpoints
 # ----------------------------------------------------------------
 @app.get("/")
 def root():
-    return {"message": "Industrial Brain Platform API", "status": "running"}
-
+    return {"message": "Industrial Brain Platform API (Agentic Orchestrator)", "status": "running"}
 
 @app.get("/health")
 def health():
     return {"status": "healthy", "gemini": bool(GEMINI_API_KEY)}
 
-
-@app.post("/query")
-def query_endpoint(request: QueryRequest):
+# ----------------------------------------------------------------
+# Agentic Endpoint
+# ----------------------------------------------------------------
+@app.post("/agent/chat")
+def agent_chat_endpoint(request: AgentRequest):
     """
-    Full RAG + GraphRAG pipeline:
-    1. Embed query
-    2. Vector search (Qdrant)
-    3. Lexical search (BM25)
-    4. Fuse (RRF)
-    5. Rerank (Cross-Encoder)
-    6. Graph retrieval (Neo4j)
-    7. Generate response (Gemini)
+    Executes the Agentic Orchestration loop:
+    1. Evaluates user query
+    2. Autonomously selects & executes tools (Search Manuals, Check Maintenance, Manage Tickets, Schedule Reminders, Generate Reports)
+    3. Synthesizes a structured response with complete execution trace
     """
-    query = request.query
-    top_k = request.top_k
-
-    # 1 & 2: Embed + Vector Search
-    query_vector = embedder.embed(query)
-    vector_results = vector_db.search(query_vector, limit=20)
-
-    # 3: BM25 Search
-    bm25_results = bm25.search(query, top_k=20)
-
-    # 4: RRF Fusion
-    rrf = ReciprocalRankFusion()
-    fused = rrf.fuse([vector_results, bm25_results], top_k=20)
-
-    # 5: Rerank
-    reranked = reranker.rerank(query, fused, top_k=top_k)
-
-    # 6: Graph Retrieval
-    extracted_equipment = extract_equipment_from_query(query)
-    graph_context = {
-        "equipment": extracted_equipment,
-        "sensors": [],
-        "failures": [],
-        "procedures": [],
-        "connections": [],
-    }
-    for eq in extracted_equipment:
-        graph_context["sensors"].extend(graph_store.get_sensors_for_equipment(eq))
-        graph_context["failures"].extend(graph_store.get_failures_for_equipment(eq))
-        graph_context["procedures"].extend(graph_store.get_procedures_for_equipment(eq))
-    graph_context["connections"] = graph_store.get_connected_equipment()
-
-    # 7: Gemini Response
-    ai_answer = None
-    if gemini_client:
-        prompt = build_gemini_prompt(query, reranked, graph_context)
-        response = gemini_client.models.generate_content(
-            model="gemini-3.5-flash",
-            contents=prompt
-        )
-        ai_answer = response.text
-    else:
-        ai_answer = "Gemini API key not configured. Please set GEMINI_API_KEY in .env file."
-
-    # Build source citations
-    sources = []
-    for chunk in reranked:
-        payload = chunk["payload"]
-        sources.append({
-            "source": payload.get("source", ""),
-            "page": payload.get("page", ""),
-            "score": round(chunk["score"], 4),
-            "excerpt": payload.get("chunk", "")[:300],
-        })
-
+    result = agent_orchestrator.run(
+        user_query=request.query,
+        app_state=app.state,
+        max_turns=request.max_turns
+    )
     return {
-        "query": query,
-        "answer": ai_answer,
-        "sources": sources,
-        "graph_context": graph_context,
+        "query": request.query,
+        "answer": result["answer"],
+        "tool_traces": result["tool_traces"],
+        "status": result["status"]
     }
 
+# ----------------------------------------------------------------
+# Dashboard & Tool APIs for Frontend UI
+# ----------------------------------------------------------------
+@app.get("/api/assets")
+def get_assets():
+    res = tools.get_maintenance_status()
+    return res.get("assets", [])
+
+@app.get("/api/tickets")
+def get_tickets():
+    res = tools.manage_tickets(action="list")
+    return res.get("tickets", [])
+
+@app.post("/api/tickets")
+def create_ticket(ticket: TicketCreateRequest):
+    res = tools.manage_tickets(
+        action="create",
+        asset_id=ticket.asset_id,
+        title=ticket.title,
+        description=ticket.description,
+        priority=ticket.priority,
+        status=ticket.status,
+        assigned_to=ticket.assigned_to
+    )
+    return res
+
+@app.put("/api/tickets/{ticket_id}")
+def update_ticket(ticket_id: str, ticket: TicketUpdateRequest):
+    res = tools.manage_tickets(
+        action="update",
+        ticket_id=ticket_id,
+        priority=ticket.priority,
+        status=ticket.status,
+        assigned_to=ticket.assigned_to
+    )
+    return res
+
+@app.get("/api/reminders")
+def get_reminders():
+    res = tools.get_maintenance_status()
+    return res.get("pending_reminders", [])
+
+@app.get("/api/reports")
+def get_reports():
+    conn = database.get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM reports ORDER BY created_at DESC")
+    reports = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return reports
