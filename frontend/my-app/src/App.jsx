@@ -1,110 +1,80 @@
 import { useState, useEffect, useRef } from "react";
-import { queryAPI, uploadFile, listUploads, healthCheck } from "./api/client";
+import { agentChatAPI, uploadFile, listUploads, healthCheck } from "./api/client";
 import "./index.css";
 import KnowledgeBase from "./pages/KnowledgeBase";
+import MaintenanceDashboard from "./pages/MaintenanceDashboard";
 
 const SAMPLE_QUERIES = [
-  "What causes compressor vibration?",
-  "Explain the startup procedure for the compressor",
-  "What are the failure modes for pressure sensors?",
-  "List maintenance tasks for turbines",
+  "Check overdue maintenance for Compressor AC-101 and open a ticket if needed",
+  "Analyze error logs for Gas Turbine GT-303 and schedule a reminder",
+  "Generate a shift handover maintenance report for Building A",
+  "List all critical open tickets and assigned technicians",
 ];
 
-function SourceCard({ source }) {
-  return (
-    <div className="source-card">
-      <div className="source-meta">
-        <span className="source-tag">📄 {source.source}</span>
-        <span style={{ fontSize: "0.7rem", color: "var(--text-muted)" }}>Page {source.page}</span>
-        <span className="source-score">Score: {source.score}</span>
-      </div>
-      <div className="source-excerpt">{source.excerpt}...</div>
-    </div>
-  );
-}
+function ToolTraceBadge({ trace }) {
+  const [open, setOpen] = useState(false);
 
-function GraphPanel({ context }) {
-  const hasData =
-    context?.sensors?.length ||
-    context?.failures?.length ||
-    context?.procedures?.length;
+  const getToolIcon = (toolName) => {
+    switch (toolName) {
+      case "search_manuals_and_graph": return "📚";
+      case "get_maintenance_status": return "⚙️";
+      case "manage_tickets": return "📋";
+      case "schedule_reminder": return "⏰";
+      case "generate_report": return "📄";
+      case "analyze_telemetry_logs": return "🔍";
+      default: return "🔧";
+    }
+  };
 
   return (
-    <div className="graph-panel">
-      <div className="graph-panel-title">
-        <span>🔗</span> Knowledge Graph Context (Neo4j)
+    <div className="tool-trace-item">
+      <div className="tool-trace-header" onClick={() => setOpen(!open)}>
+        <span className="tool-icon">{getToolIcon(trace.tool)}</span>
+        <span className="tool-name">Action {trace.step}: {trace.tool}</span>
+        <span className="tool-chevron">{open ? "▲" : "▼"}</span>
       </div>
-      {hasData ? (
-        <>
-          {context.equipment?.length > 0 && (
-            <div style={{ marginBottom: "8px" }}>
-              <div style={{ fontSize: "0.7rem", color: "var(--text-muted)", marginBottom: "4px" }}>EQUIPMENT</div>
-              <div className="graph-items">
-                {context.equipment.map((e, i) => <span key={i} className="graph-tag">⚙️ {e}</span>)}
-              </div>
-            </div>
-          )}
-          {context.sensors?.length > 0 && (
-            <div style={{ marginBottom: "8px" }}>
-              <div style={{ fontSize: "0.7rem", color: "var(--text-muted)", marginBottom: "4px" }}>SENSORS</div>
-              <div className="graph-items">
-                {context.sensors.map((s, i) => <span key={i} className="graph-tag">📡 {s.name}</span>)}
-              </div>
-            </div>
-          )}
-          {context.failures?.length > 0 && (
-            <div style={{ marginBottom: "8px" }}>
-              <div style={{ fontSize: "0.7rem", color: "var(--text-muted)", marginBottom: "4px" }}>FAILURE MODES</div>
-              <div className="graph-items">
-                {context.failures.map((f, i) => <span key={i} className="graph-tag">⚠️ {f.name}</span>)}
-              </div>
-            </div>
-          )}
-          {context.procedures?.length > 0 && (
-            <div style={{ marginBottom: "8px" }}>
-              <div style={{ fontSize: "0.7rem", color: "var(--text-muted)", marginBottom: "4px" }}>PROCEDURES</div>
-              <div className="graph-items">
-                {context.procedures.map((p, i) => <span key={i} className="graph-tag">📋 {p.name}</span>)}
-              </div>
-            </div>
-          )}
-        </>
-      ) : (
-        <div className="graph-empty">No graph entities found for this query.</div>
-      )}
-    </div>
-  );
-}
-
-function AssistantMessage({ msg }) {
-  const [showSources, setShowSources] = useState(false);
-
-  return (
-    <div className="message assistant">
-      <div className="bubble">
-        <div className="answer-text">{msg.answer}</div>
-        {msg.graph_context && <GraphPanel context={msg.graph_context} />}
-      </div>
-      {msg.sources?.length > 0 && (
-        <div className="sources" style={{ width: "100%", maxWidth: "100%" }}>
-          <div className="sources-header" onClick={() => setShowSources(v => !v)}>
-            <span>📚</span>
-            <span>Sources ({msg.sources.length})</span>
-            <span style={{ marginLeft: "auto" }}>{showSources ? "▲" : "▼"}</span>
+      {open && (
+        <div className="tool-trace-body">
+          <div className="tool-json-section">
+            <div className="tool-json-label">INPUT ARGUMENTS:</div>
+            <pre>{JSON.stringify(trace.args, null, 2)}</pre>
           </div>
-          {showSources && (
-            <div className="sources-body">
-              {msg.sources.map((s, i) => <SourceCard key={i} source={s} />)}
-            </div>
-          )}
+          <div className="tool-json-section">
+            <div className="tool-json-label">TOOL RESULT:</div>
+            <pre>{JSON.stringify(trace.output, null, 2)}</pre>
+          </div>
         </div>
       )}
     </div>
   );
 }
 
+function AssistantMessage({ msg }) {
+  return (
+    <div className="message assistant">
+      <div className="bubble">
+        {/* Render Tool Execution Traces if present */}
+        {msg.tool_traces && msg.tool_traces.length > 0 && (
+          <div className="tool-traces-container">
+            <div className="tool-traces-title">
+              <span>🤖</span> Agent Autonomous Execution Trace ({msg.tool_traces.length} steps)
+            </div>
+            <div className="tool-traces-list">
+              {msg.tool_traces.map((trace, i) => (
+                <ToolTraceBadge key={i} trace={trace} />
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="answer-text" style={{ whiteSpace: "pre-wrap" }}>{msg.answer}</div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
-  const [currentView, setCurrentView] = useState("chat");
+  const [currentView, setCurrentView] = useState("chat"); // "chat" | "kb" | "dash"
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -147,15 +117,15 @@ export default function App() {
     setMessages(prev => [...prev, { role: "user", content: q }]);
     setLoading(true);
     try {
-      const data = await queryAPI(q, 5);
+      const data = await agentChatAPI(q, 5);
       setMessages(prev => [
         ...prev,
-        { role: "assistant", answer: data.answer, sources: data.sources, graph_context: data.graph_context }
+        { role: "assistant", answer: data.answer, tool_traces: data.tool_traces }
       ]);
     } catch (err) {
       setMessages(prev => [
         ...prev,
-        { role: "assistant", answer: `❌ Error: ${err.message}. Please check that the backend is running.`, sources: [], graph_context: null }
+        { role: "assistant", answer: `❌ Error: ${err.message}. Ensure backend is running.`, tool_traces: [] }
       ]);
     } finally {
       setLoading(false);
@@ -200,6 +170,10 @@ export default function App() {
     return <KnowledgeBase onBack={() => setCurrentView("chat")} />;
   }
 
+  if (currentView === "dash") {
+    return <MaintenanceDashboard onBack={() => setCurrentView("chat")} />;
+  }
+
   return (
     <div className="app">
       {/* Header */}
@@ -213,19 +187,25 @@ export default function App() {
           </svg>
           Industrial Brain Platform
         </div>
-        <span style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginLeft: "12px" }}>
-          RAG + Graph AI · Module 1
+        <span style={{ fontSize: "0.75rem", color: "var(--accent)", marginLeft: "12px", fontWeight: "600" }}>
+          ⚡ Agentic AI Operations Orchestrator
         </span>
-        <div className="header-badge">
-          <div className={`status-dot ${apiStatus}`} />
-          <span className="status-label">API {apiStatus}</span>
+
+        <div className="header-nav-btns" style={{ marginLeft: "auto", display: "flex", gap: "10px", alignItems: "center" }}>
+          <button className="nav-header-btn" onClick={() => setCurrentView("dash")}>
+            📊 Operations & Tickets Dashboard
+          </button>
+          <div className="header-badge">
+            <div className={`status-dot ${apiStatus}`} />
+            <span className="status-label">API {apiStatus}</span>
+          </div>
         </div>
       </header>
 
       {/* Sidebar */}
       <aside className="sidebar">
         <div className="sidebar-section">
-          <div className="sidebar-title">Upload Documents</div>
+          <div className="sidebar-title">Upload Manuals / Specs</div>
           <div
             className={`upload-area ${dragOver ? "drag-over" : ""}`}
             onClick={() => fileInputRef.current?.click()}
@@ -251,22 +231,26 @@ export default function App() {
             onClick={handleUpload}
             disabled={!pendingFile || uploadLoading}
           >
-            {uploadLoading ? "Uploading..." : "Upload & Save"}
+            {uploadLoading ? "Uploading..." : "Upload & Ingest"}
           </button>
         </div>
 
-        <div style={{ padding: "12px 16px 4px", }}>
+        <div style={{ padding: "12px 16px 4px" }}>
           <div className="sidebar-title">Knowledge Base ({uploads.length} files)</div>
         </div>
-        <div style={{ padding: "0 16px 12px" }}>
-          <button className="nav-btn" style={{ width: "100%", justifyContent: "center" }} onClick={() => setCurrentView("kb")}>
-            📊 View Knowledge Graph
+        <div style={{ padding: "0 16px 12px", display: "flex", flexDirection: "column", gap: "8px" }}>
+          <button className="nav-btn" onClick={() => setCurrentView("kb")}>
+            🕸️ View Neo4j Knowledge Graph
+          </button>
+          <button className="nav-btn" onClick={() => setCurrentView("dash")}>
+            📊 Operations & Tickets Dashboard
           </button>
         </div>
+
         <div className="file-list">
           {uploads.length === 0 && (
             <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", textAlign: "center", marginTop: "12px" }}>
-              No files uploaded yet
+              No manuals uploaded yet
             </div>
           )}
           {uploads.map((f, i) => (
@@ -286,10 +270,10 @@ export default function App() {
         <div className="messages">
           {messages.length === 0 && !loading && (
             <div className="welcome">
-              <div className="welcome-icon">🧠</div>
-              <h2>Industrial Knowledge AI</h2>
+              <div className="welcome-icon">⚡</div>
+              <h2>Agentic Maintenance Orchestrator</h2>
               <p>
-                Ask anything about your industrial documents — equipment failures, maintenance procedures, operating specifications, or safety protocols.
+                Give instructions to your AI Agent — check equipment maintenance, automatically dispatch tickets, schedule reminders, or generate shift handover reports.
               </p>
               <div className="welcome-chips">
                 {SAMPLE_QUERIES.map((q, i) => (
@@ -319,7 +303,7 @@ export default function App() {
                   <div className="dot" />
                   <div className="dot" />
                 </div>
-                Searching knowledge base...
+                Agent reasoning & executing tools...
               </div>
             </div>
           )}
@@ -331,7 +315,7 @@ export default function App() {
           <div className="input-row">
             <textarea
               className="input-box"
-              placeholder="Ask about equipment, procedures, failure modes, maintenance tasks..."
+              placeholder="Ask the Agent to check maintenance, create tickets, search manuals, or write reports..."
               value={input}
               onChange={e => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
@@ -349,7 +333,7 @@ export default function App() {
               </svg>
             </button>
           </div>
-          <div className="input-hint">Press Enter to send · Shift+Enter for new line</div>
+          <div className="input-hint">Press Enter to send · Autonomous tool execution enabled</div>
         </div>
       </main>
 
